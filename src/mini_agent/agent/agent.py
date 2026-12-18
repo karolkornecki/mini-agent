@@ -1,14 +1,24 @@
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
+
+from openai import APIError
 
 from mini_agent.agent.events import (
     AgentEvent,
     ContextUsage,
     ContextWarning,
+    HistoryCompacted,
     HistoryTruncated,
     TextDelta,
 )
-from mini_agent.agent.history import remove_oldest_turn
+from mini_agent.agent.history import (
+    active_turn_start,
+    compaction_messages,
+    is_structured_summary,
+    remove_oldest_turn,
+    with_history_summary,
+)
 from mini_agent.agent.tool_execution import execute_tool
 from mini_agent.context import ContextLevel, ContextSettings
 from mini_agent.llm.client import LLMClient
@@ -49,7 +59,8 @@ class Agent:
             context_settings if context_settings is not None else ContextSettings()
         )
         self.metrics = AgentMetrics(context_settings=self.context_settings)
-        self._prune_before_next_task = False
+        self._compact_before_next_task = False
+        self._history_summary = ""
         self.messages: list[dict[str, Any]] = [
             {
                 "role": "system",
@@ -76,17 +87,18 @@ class Agent:
     def _run(self, task: str) -> str:
         messages = self.messages.copy()
         messages.append({"role": "user", "content": task})
+        history_summary = self._history_summary
         last_context_level = ContextLevel.NORMAL
-        prune_before_request = self._prune_before_next_task
+        compact_before_request = self._compact_before_next_task
 
         for _ in range(150):
             self.metrics.iterations += 1
 
-            if prune_before_request and remove_oldest_turn(messages):
-                self.on_event(HistoryTruncated())
+            if compact_before_request:
+                history_summary = self._compact_history(messages, history_summary)
 
             response, metrics = self.llm.complete_stream(
-                messages=messages,
+                messages=with_history_summary(messages, history_summary),
                 tools=get_tool_schemas(),
                 on_text=lambda text: self.on_event(TextDelta(text)),
                 max_output_tokens=self.context_settings.output_reserve,
@@ -123,12 +135,13 @@ class Agent:
             if metrics.finish_reason == "length":
                 raise RuntimeError("Response incomplete: output token limit reached")
 
-            prune_before_request = level == ContextLevel.CRITICAL
+            compact_before_request = level == ContextLevel.CRITICAL
             messages.append(response.model_dump(exclude_none=True))
 
             if not response.tool_calls:
                 self.messages = messages
-                self._prune_before_next_task = prune_before_request
+                self._history_summary = history_summary
+                self._compact_before_next_task = compact_before_request
                 return response.content or ""
 
             for call in response.tool_calls:
@@ -143,6 +156,37 @@ class Agent:
 
         raise RuntimeError("Max iterations exceeded")
 
+    def _compact_history(self, messages: list[dict[str, Any]], previous_summary: str) -> str:
+        active_start = active_turn_start(messages)
+        if active_start == 1:
+            return previous_summary
+
+        try:
+            response, metrics = self.llm.complete_stream(
+                messages=compaction_messages(previous_summary, messages[1:active_start]),
+                tools=[],
+                on_text=lambda _: None,
+                max_output_tokens=min(self.context_settings.output_reserve, 1024),
+            )
+        except APIError:
+            pass
+        else:
+            self.metrics.llm_calls.append(replace(metrics, is_compaction=True))
+            summary = (response.content or "").strip()
+            if (
+                metrics.finish_reason in (None, "stop")
+                and not response.tool_calls
+                and is_structured_summary(summary)
+            ):
+                del messages[1:active_start]
+                self.on_event(HistoryCompacted())
+                return summary
+
+        if remove_oldest_turn(messages):
+            self.on_event(HistoryTruncated())
+        return previous_summary
+
     def reset_conversation(self) -> None:
         self.messages = self.messages[:1]
-        self._prune_before_next_task = False
+        self._history_summary = ""
+        self._compact_before_next_task = False

@@ -12,6 +12,7 @@ class LLMCallMetrics:
     cached_tokens: int = 0
     usage_available: bool = True
     finish_reason: str | None = None
+    is_compaction: bool = False
 
 
 @dataclass
@@ -29,10 +30,11 @@ class AgentMetrics:
 
     @property
     def context_state(self) -> ContextState:
-        input_tokens = None
-        if self.llm_calls and self.llm_calls[-1].usage_available:
-            input_tokens = self.llm_calls[-1].input_tokens
-        return ContextState(self.context_settings, input_tokens)
+        for call in reversed(self.llm_calls):
+            if not call.is_compaction:
+                input_tokens = call.input_tokens if call.usage_available else None
+                return ContextState(self.context_settings, input_tokens)
+        return ContextState(self.context_settings, None)
 
     @property
     def context_input_tokens(self) -> int | None:
@@ -66,6 +68,7 @@ class AgentMetrics:
         input_context = f"{input_utilization:.1f}%" if input_utilization is not None else "unknown"
         remaining = state.remaining_input_tokens
         remaining_context = f"{remaining:,} tokens" if remaining is not None else "unknown"
+        compactions = [call for call in self.llm_calls if call.is_compaction]
 
         return (
             f"Duration: {self.elapsed_seconds:.2f}s\n"
@@ -76,6 +79,9 @@ class AgentMetrics:
             f"Input tokens total: {self.input_tokens_total}\n"
             f"Output tokens total: {self.output_tokens_total}\n"
             f"Cached tokens total: {self.cached_tokens_total}\n"
+            f"Compaction calls: {len(compactions)}\n"
+            f"Compaction input tokens: {sum(call.input_tokens for call in compactions)}\n"
+            f"Compaction output tokens: {sum(call.output_tokens for call in compactions)}\n"
             f"Context utilization (last request): {context}\n"
             f"Input capacity: {self.context_settings.input_capacity:,} tokens "
             f"({self.context_settings.output_reserve:,} reserved for output)\n"

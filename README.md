@@ -69,7 +69,7 @@ The agent sends a task, conversation history, and available tool definitions to 
 
 The tools support listing, reading, and searching files; creating and editing files; applying patches; and running a small set of predefined commands. Metrics track model latency, token usage, iterations, tool calls, and errors. Optional Langfuse traces record agent runs, model calls, and tool execution.
 
-After every completed model request, the CLI reports the provider's input-token
+After every completed conversation request, the CLI reports the provider's input-token
 count divided by the configured context capacity. For example:
 
 ```text
@@ -84,14 +84,15 @@ reported separately. Percentages above 100% are displayed as calculated.
 When the provider omits usage, that request's context is `unknown`; a reported
 zero is `0.0%`. Token totals sum the usage received, with missing usage contributing
 zero. A failed request produces no context measurement, so the task report uses
-the latest completed request, or `unknown` if none completed. Each task starts
-with fresh metrics. `/clear` resets the conversation and any pending history removal.
+the latest completed conversation request, or `unknown` if none completed. Each
+task starts with fresh metrics. `/clear` resets the conversation, including its
+summary and any pending compaction.
 
 `AgentMetrics` exposes `context_input_tokens` and `context_utilization_percent`
-for the latest request, returning `None` when unknown. The existing `llm_calls`
+for the latest conversation request, returning `None` when unknown. The `llm_calls`
 list retains per-request token counts and `usage_available`. `Agent` emits a
-`ContextUsage` event after recording each request, before executing its tool calls;
-the CLI renderer handles its display.
+`ContextUsage` event after recording each conversation request and before executing
+its tool calls. The CLI renderer displays the event.
 
 Input capacity is `MODEL_CONTEXT_WINDOW - MODEL_OUTPUT_RESERVE`. Capacity warnings
 use the latest request's input count as a percentage of that smaller allowance;
@@ -112,24 +113,30 @@ settings with `Agent(..., context_settings=ContextSettings(...))`; the agent and
 its fresh task metrics share them. `agent.metrics.context_state` exposes the
 latest measured state for conversation history reduction.
 `ContextWarning` events carry capacity alerts separately from `ContextUsage`.
-Warnings and pruning are based on provider usage from completed requests.
+Warnings and compaction use provider measurements from completed conversation requests.
 
 Tool results longer than `MAX_TOOL_OUTPUT_CHARS` enter the conversation as a
 text preview ending in `[Tool result truncated]`. The preview keeps the original
 call ID. The agent still records the full output in the tool execution event.
 
-After a critical measurement, the agent drops at most one oldest completed user
-turn before the next request and reports the removal in the CLI. A full turn
-includes the user message, assistant messages, and all associated tool results.
-The system prompt and the active turn are always kept. A critical final
-measurement carries over to the next task, and warning or unknown usage does
-not trigger removal. Pruning applies to the task's working conversation.
-Successful tasks save it, while failed tasks retain the previously saved history
-and any pending pressure signal. If there is no older turn to drop, the agent
-continues with the active turn intact.
+After a critical measurement, the agent sends completed turns to the same model
+in a separate request with tools disabled. The model summarizes requirements,
+decisions and progress, and open work, merging any previous summary. The result
+replaces those turns in future requests and leaves the system instructions and
+the entire active turn available, including its tool-call batches. The summary
+has a limit of 1,024 output tokens or the configured output reserve, whichever
+is smaller. The CLI reports compaction and includes its input and output tokens
+in both the task totals and a dedicated breakdown.
 
-Each request sends the output reserve as `max_completion_tokens`. This allowance
-covers generated tokens, including reasoning tokens when the model uses them.
+A critical final measurement carries over to the next task. With no completed
+turns to summarize, the agent continues with the active turn. If the provider
+request fails or the summary is unusable, the agent drops one oldest completed
+turn and retains any previous summary. Successful tasks save the working history
+and summary. Failed tasks retain the previously saved conversation and pending
+compaction signal.
+
+Each conversation request sends the output reserve as `max_completion_tokens`.
+This allowance covers generated tokens, including reasoning tokens when the model uses them.
 If generation ends with `finish_reason="length"`, the agent records the final
 usage and context events, then raises a response-incomplete error before executing
 any tool calls from that response or committing the task's conversation. Streamed
@@ -158,7 +165,7 @@ mini-agent/
 │       ├── context.py            # Shared capacity settings, measured state, and warning levels
 │       ├── agent/
 │       │   ├── agent.py          # Conversation history, model loop, and task metrics
-│       │   ├── history.py        # Whole-turn history removal
+│       │   ├── history.py        # Compaction prompts and whole-turn history removal
 │       │   ├── tool_execution.py # Tool lifecycle, permission checks, events, and results
 │       │   └── events.py         # Streamed text, context usage, and tool lifecycle events
 │       ├── cli/

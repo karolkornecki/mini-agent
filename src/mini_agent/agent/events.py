@@ -27,6 +27,11 @@ class ContextWarning:
 
 
 @dataclass(frozen=True)
+class HistoryCompacted:
+    """Earlier turns were replaced with a summary in the working conversation."""
+
+
+@dataclass(frozen=True)
 class HistoryTruncated:
     """One older turn was removed from the working conversation."""
 
@@ -47,5 +52,11 @@ class ToolFinished:
 
 
 type AgentEvent = (
-    TextDelta | ContextUsage | ContextWarning | HistoryTruncated | ToolStarted | ToolFinished
+    TextDelta
+    | ContextUsage
+    | ContextWarning
+    | HistoryCompacted
+    | HistoryTruncated
+    | ToolStarted
+    | ToolFinished
 )

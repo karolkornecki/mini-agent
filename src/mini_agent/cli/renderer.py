@@ -4,6 +4,7 @@ from mini_agent.agent.events import (
     AgentEvent,
     ContextUsage,
     ContextWarning,
+    HistoryCompacted,
     HistoryTruncated,
     TextDelta,
     ToolFinished,
@@ -47,6 +48,10 @@ class CLIRenderer:
                     f"{input_tokens:,} / {input_capacity:,} input tokens "
                     f"({utilization:.1f}% of input capacity)"
                 )
+
+            case HistoryCompacted():
+                self._finish_stream()
+                print("Context: compacted earlier conversation")
 
             case HistoryTruncated():
                 self._finish_stream()

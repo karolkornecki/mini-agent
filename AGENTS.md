@@ -44,9 +44,9 @@ uv run --locked ruff check .
 | `src/mini_agent/cli/cli.py` | Interactive input loop, `/clear`, `/exit`, and task error display. |
 | `src/mini_agent/cli/renderer.py` | Render streamed text, context usage, tool events, and task metrics in the terminal. |
 | `src/mini_agent/agent/agent.py` | System prompt, conversation state, model loop, task metrics, and approval callback wiring. |
-| `src/mini_agent/agent/history.py` | Remove the oldest completed user turn from the working conversation. |
+| `src/mini_agent/agent/history.py` | Build compaction prompts and remove complete turns from working history. |
 | `src/mini_agent/agent/tool_execution.py` | Per-call arguments, registry lookup, permission-checked invocation, tracing, events, tool metrics, and result messages. |
-| `src/mini_agent/agent/events.py` | Frozen events for text, context, history removal, and tool execution. |
+| `src/mini_agent/agent/events.py` | Frozen events for text, context, history changes, and tool execution. |
 | `src/mini_agent/llm/client.py` | OpenAI SDK client pointed at OpenRouter; reconstruct streamed text/tool calls and collect usage. |
 | `src/mini_agent/tools/` | Plain tool functions, shared path checks, schemas, registry, command allowlist. Read [its guide](src/mini_agent/tools/AGENTS.md) when changing tools. |
 | `src/mini_agent/permissions/` | `ALLOW`/`ASK`/`DENY` policy and interactive approval. |
@@ -64,13 +64,14 @@ The project/console command is `mini-agent`; Python imports use `mini_agent`.
   Usage may arrive in a final chunk without choices, or be absent entirely.
   Missing usage sets `usage_available=False` while numeric token fields stay zero.
   It sends `max_completion_tokens=max_output_tokens` and captures `finish_reason`
-  on `LLMCallMetrics`, draining the stream to retain final usage. An agent records
-  metrics and context events before rejecting `"length"` as an incomplete response;
-  it executes no tools from that response and keeps the prior successful history.
+  on `LLMCallMetrics`, draining the stream to retain final usage. For conversation
+  requests, the agent records metrics and context events before rejecting `"length"`
+  as an incomplete response. It executes no tools from that response and keeps
+  the prior successful history.
 - `Agent.run()` resets metrics for each task but retains conversation history
-  across successful turns. `_run()` works on a copy and commits it to
-  `self.messages` only upon a successful response without tool calls. `/clear`
-  keeps only the system message and clears pending history removal.
+  across successful turns. `_run()` commits working history and its summary only
+  upon a successful response without tool calls. `/clear` keeps the system message
+  and clears the summary and pending compaction.
   The loop currently permits 150 model iterations per task.
 - `execute_tool()` returns a matching tool-result message with its `tool_call_id`
   for success, rejection, and handled errors. It owns the started/finished events
@@ -102,20 +103,24 @@ The project/console command is `mini-agent`; Python imports use `mini_agent`.
   smaller capacity and trigger at equality. Settings and derived `ContextState`
   live in `context.py`; access the latest state through `metrics.context_state`.
   `context_input_tokens` and `context_utilization_percent` describe the latest
-  completed request's input, returning `None` for no calls or missing latest usage.
+  completed conversation request's input, returning `None` for no conversation
+  calls or missing latest usage.
   A reported zero is known; percentages above 100% remain unclamped. Cumulative
-  token totals stay separate. Each completed request emits `ContextUsage` after
-  recording metrics and before tool execution. Failed requests emit no measurement;
-  event-callback exceptions propagate. `/clear` leaves metrics intact.
+  token totals include compaction. Each completed conversation request emits
+  `ContextUsage` after recording metrics and before tool execution. Failed requests
+  emit no measurement. Event-callback exceptions propagate. `/clear` leaves metrics intact.
   `ContextWarning` follows `ContextUsage` only when entering or escalating a level.
   A decrease rearms warnings; unknown usage leaves alert tracking unchanged.
   Warning repetition tracking resets for each task. The output reserve also caps
   generated tokens.
-- After a critical measurement, the next request can drop one oldest completed
-  user turn and emit `HistoryTruncated`. Keep the system message, active turn, and
-  complete assistant/tool batches. A successful task commits its working history
-  and carries its final critical signal into the next task. A failed task retains
-  the saved history and previously pending signal.
+- After a critical conversation request, summarize completed turns and the previous
+  summary before the next request. Keep system instructions and the active turn
+  with its complete assistant/tool batches. Compaction disables tools and emits
+  `HistoryCompacted` on success. A provider error or unusable summary falls back
+  to dropping one oldest complete turn and emitting `HistoryTruncated`. Mark
+  completed summary calls with `is_compaction` so metrics can report their usage.
+  Carry a successful task's final critical signal into the next task. On failure,
+  retain the previously saved conversation and pending signal.
 - Tracing is optional. Preserve the no-op fallback and let execution exceptions
   propagate.
 
