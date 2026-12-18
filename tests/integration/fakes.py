@@ -11,7 +11,7 @@ from mini_agent.telemetry.telemetry import LLMCallMetrics
 class FakeLLM:
     def __init__(
         self,
-        responses: list[tuple[ChatCompletionMessage, Any]],
+        responses: list[tuple[ChatCompletionMessage, Any] | Exception],
     ) -> None:
         self.responses = deque(responses)
         self.calls: list[dict[str, Any]] = []
@@ -35,7 +35,11 @@ class FakeLLM:
         if not self.responses:
             raise AssertionError("No more fake LLM responses")
 
-        response, metrics = self.responses.popleft()
+        result = self.responses.popleft()
+        if isinstance(result, Exception):
+            raise result
+
+        response, metrics = result
         if response.content:
             on_text(response.content)
 

@@ -40,8 +40,8 @@ reports are ignored by git. Do not add real API calls to the default test suite.
   `README.md`. Keep file writes in temporary workspaces.
 - `tests/integration/fakes.py` provides `FakeLLM`, `tool_call_response()`,
   `final_response()`, and `fake_metrics()`. The fake implements `complete_stream`,
-  records requests, and consumes scripted responses. Include a final response
-  without tool calls to terminate a successful run.
+  records requests, and consumes scripted responses or exceptions. Include a final
+  response without tool calls to terminate a successful run.
 - Patch dependencies where they are used: `agent_trace` on
   `mini_agent.agent.agent`, and `tool_trace` or `get_permission` on
   `mini_agent.agent.tool_execution`. Examples live in
@@ -59,11 +59,14 @@ reports are ignored by git. Do not add real API calls to the default test suite.
 - Agent fakes should return real `LLMCallMetrics`, including
   `usage_available=False` for omitted usage and `finish_reason="length"` for
   incomplete output. `complete_stream` fakes accept keyword-only
-  `max_output_tokens`; `FakeLLM` records it with each request. Every completed request emits
-  `ContextUsage` after any text deltas and before tool events. Capacity is supplied
+  `max_output_tokens`. `FakeLLM` records it with each request. Every completed conversation
+  request emits `ContextUsage` after any text deltas and before tool events. Capacity is supplied
   with `Agent(..., context_settings=ContextSettings(...))`; small test windows
   need an explicit smaller output reserve. Renderers read settings from metrics.
   Capacity alerts use separate `ContextWarning` events after `ContextUsage`.
+  When critical usage leaves completed turns eligible for compaction, script a
+  summary response before the next conversation response. Compaction requests have
+  empty tool definitions and contribute usage to the task totals.
 
 ## Where to extend coverage
 
@@ -76,7 +79,7 @@ reports are ignored by git. Do not add real API calls to the default test suite.
 | Permission policy and user approval | `unit/test_permissions.py`, `unit/test_approval.py`, `integration/test_agent_permissions.py` |
 | Tool lifecycle events, results, error accounting, timeout recovery | `unit/test_tool_execution.py`, `integration/test_agent_permissions.py` |
 | Conversation history or reset | `unit/test_conversation.py` |
-| Whole-turn pruning, tool result caps, and valid outgoing tool batches | `integration/test_context_truncation.py` |
+| Compaction, whole-turn pruning, tool result caps, and valid outgoing tool batches | `integration/test_context_truncation.py` |
 | Streaming text, tool-call fragments, usage | `unit/test_llm_stream.py` |
 | Context measurements, unknown usage, task resets and failures | `unit/test_telemetry.py`, `integration/test_context_monitoring.py` |
 | Capacity thresholds, warning repetition, output limits | `unit/test_context.py`, `unit/test_llm_stream.py`, `integration/test_context_monitoring.py` |

@@ -217,6 +217,12 @@ def test_warning_state_resets_each_task_with_shared_capacity_settings() -> None:
     llm = FakeLLM(
         [
             (final_response("First"), LLMCallMetrics(0.1, 950, 20)),
+            (
+                final_response(
+                    "## Requirements\nFirst task.\n## Decisions and progress\nFirst.\n## Open work"
+                ),
+                LLMCallMetrics(0.1, 100, 25),
+            ),
             (final_response("Second"), LLMCallMetrics(0.1, 950, 20)),
         ]
     )
